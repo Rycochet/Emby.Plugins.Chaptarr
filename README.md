@@ -108,6 +108,16 @@ With the .NET 8 SDK:
     dotnet build src -c Release
     dotnet test tests
 
+## Contributing
+
+Pull requests are welcome, including for an icon of its own instead of Chaptarr's.
+They need to pass the build and tests, and be up to date with `master`.
+
+Everything that is merged to `master` is released automatically, with the last number of
+the version going up by one. The first two numbers come from
+`src/Emby.Plugins.Chaptarr.csproj`. This stays below version 1 until Chaptarr has
+reached it, but the versions are otherwise separate.
+
 ## Licence
 
 [GPL-3.0](LICENSE). The rules for picking series, narrators and editions are the
