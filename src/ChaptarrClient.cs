@@ -36,14 +36,13 @@ namespace Emby.Plugins.Chaptarr
         private readonly Action<string> _logInfo;
         private readonly string _embyPrefix;
         private readonly string _chaptarrPrefix;
-        private readonly SemaphoreSlim _indexLock = new SemaphoreSlim(1, 1);
+        private readonly Dictionary<MediaKind, FileList> _files = new Dictionary<MediaKind, FileList>
+        {
+            [MediaKind.Audiobook] = new FileList(),
+            [MediaKind.Ebook] = new FileList(),
+        };
         private readonly Dictionary<string, KeyValuePair<DateTime, Task<JsonElement>>> _recent
             = new Dictionary<string, KeyValuePair<DateTime, Task<JsonElement>>>();
-
-        private Dictionary<string, FileMatch> _index;
-        private DateTime _loadedAt;
-        private DateTime? _failedAt;
-        private ChaptarrException _failure;
 
         /// <param name="fetch">Takes an API path, returns the body or throws a ChaptarrException.</param>
         public ChaptarrClient(
@@ -111,52 +110,87 @@ namespace Emby.Plugins.Chaptarr
 
         // The list of files
 
-        /// <summary>Gets the list of files, loading it if it is too old.</summary>
-        public async Task<IReadOnlyDictionary<string, FileMatch>> GetIndex(TimeSpan maxAge, CancellationToken cancel)
+        /// <summary>What Chaptarr has of one kind. They're apart as there can be far more ebooks.</summary>
+        private class FileList
         {
-            await _indexLock.WaitAsync(cancel).ConfigureAwait(false);
+            public readonly SemaphoreSlim Lock = new SemaphoreSlim(1, 1);
+            public Dictionary<string, FileMatch> Files;
+            /// <summary>Every folder that has one of the files somewhere in it.</summary>
+            public HashSet<string> Folders;
+            public DateTime LoadedAt;
+            public TimeSpan LoadTime;
+            public DateTime? FailedAt;
+            public ChaptarrException Failure;
+
+            public bool Has(string path) => Files.ContainsKey(path) || Folders.Contains(path);
+        }
+
+        private static TimeSpan Longest(TimeSpan first, TimeSpan second) => first > second ? first : second;
+
+        /// <summary>
+        /// Gets the list of files, loading it if it is too old. A list that takes long to
+        /// load is used for longer.
+        /// </summary>
+        private async Task<FileList> GetFiles(MediaKind kind, bool missed, CancellationToken cancel)
+        {
+            var list = _files[kind];
+            await list.Lock.WaitAsync(cancel).ConfigureAwait(false);
             try
             {
                 var now = _clock();
-                if (_index != null && now - _loadedAt <= maxAge)
+                var maxAge = missed ? Longest(IndexMissAge, TimeSpan.FromTicks(list.LoadTime.Ticks * 5))
+                    : Longest(IndexMaxAge, TimeSpan.FromTicks(list.LoadTime.Ticks * 15));
+                if (list.Files != null && now - list.LoadedAt <= maxAge)
                 {
-                    return _index;
+                    return list;
                 }
-                if (_failedAt != null && now - _failedAt < IndexRetryAge)
+                if (list.FailedAt != null && now - list.FailedAt < IndexRetryAge)
                 {
-                    return _index ?? throw _failure;
+                    return list.Files != null ? list : throw list.Failure;
                 }
                 try
                 {
-                    _index = await LoadIndex(cancel).ConfigureAwait(false);
-                    _loadedAt = _clock();
-                    _failedAt = null;
+                    var files = await LoadIndex(kind, cancel).ConfigureAwait(false);
+                    var folders = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var path in files.Keys)
+                    {
+                        for (var end = path.LastIndexOf('/'); end > 0 && folders.Add(path.Substring(0, end));)
+                        {
+                            end = path.LastIndexOf('/', end - 1);
+                        }
+                    }
+                    list.Folders = folders;
+                    list.Files = files;
+                    list.LoadedAt = _clock();
+                    list.LoadTime = list.LoadedAt - now;
+                    list.FailedAt = null;
                 }
                 catch (ChaptarrException error)
                 {
-                    _failedAt = _clock();
-                    _failure = error;
-                    if (_index == null)
+                    list.FailedAt = _clock();
+                    list.Failure = error;
+                    if (list.Files == null)
                     {
                         throw;
                     }
                     _logError("Using the old list of files: " + error.Message);
                 }
-                return _index;
+                return list;
             }
             finally
             {
-                _indexLock.Release();
+                list.Lock.Release();
             }
         }
 
         /// <summary>
-        /// Builds a list of every audiobook file. Asking Chaptarr for all books or
-        /// authors at once is far too slow on a large library.
+        /// Builds a list of every file. Asking Chaptarr for all books or authors at once
+        /// is far too slow on a large library.
         /// </summary>
-        private async Task<Dictionary<string, FileMatch>> LoadIndex(CancellationToken cancel)
+        private async Task<Dictionary<string, FileMatch>> LoadIndex(MediaKind kind, CancellationToken cancel)
         {
-            var answer = await Get("/api/v1/book/ids?mediaType=audiobook&downloaded=true&includeUnmonitored=true",
+            var type = kind == MediaKind.Ebook ? "ebook" : "audiobook";
+            var answer = await Get("/api/v1/book/ids?mediaType=" + type + "&downloaded=true&includeUnmonitored=true",
                 cancel).ConfigureAwait(false);
             var ids = answer.Items().Select(x => x.GetInt32()).ToList();
             var index = new Dictionary<string, FileMatch>(StringComparer.Ordinal);
@@ -172,16 +206,16 @@ namespace Emby.Plugins.Chaptarr
                     };
                 }
             }
-            foreach (var book in index.Values.GroupBy(x => x.BookId))
+            foreach (var book in index.GroupBy(x => x.Value.BookId + ChaptarrData.Extension(x.Key)))
             {
                 var count = book.Count();
                 foreach (var file in book)
                 {
-                    file.Files = count;
+                    file.Value.Files = count;
                 }
             }
             _logInfo(string.Format(CultureInfo.InvariantCulture,
-                "Chaptarr has {0} files for {1} audiobooks", index.Count, ids.Count));
+                "Chaptarr has {0} files for {1} {2}s", index.Count, ids.Count, type));
             return index;
         }
 
@@ -214,23 +248,55 @@ namespace Emby.Plugins.Chaptarr
             return files;
         }
 
+        private string Translate(string path)
+        {
+            return ChaptarrData.TranslatePath(path, _embyPrefix, _chaptarrPrefix);
+        }
+
         /// <summary>Finds which book and author a file belongs to, or null.</summary>
-        public async Task<FileMatch> FindFile(string path, CancellationToken cancel)
+        public async Task<FileMatch> FindFile(string path, CancellationToken cancel,
+            MediaKind kind = MediaKind.Audiobook)
         {
             if (string.IsNullOrEmpty(path))
             {
                 return null;
             }
-            path = ChaptarrData.TranslatePath(path, _embyPrefix, _chaptarrPrefix);
-            foreach (var age in new[] { IndexMaxAge, IndexMissAge })
+            path = Translate(path);
+            foreach (var missed in new[] { false, true })
             {
-                var index = await GetIndex(age, cancel).ConfigureAwait(false);
-                if (index.TryGetValue(path, out var found))
+                var list = await GetFiles(kind, missed, cancel).ConfigureAwait(false);
+                if (list.Files.TryGetValue(path, out var found))
                 {
                     return found;
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// Finds the files that Chaptarr doesn't know, and the folders without any that it
+        /// does. If it knows nothing at all in the library, then something is wrong, like
+        /// the path settings, so then it doesn't return any.
+        /// </summary>
+        public async Task<HashSet<string>> FindUnmatched(MediaKind kind, IEnumerable<string> libraryFolders,
+            IEnumerable<string> paths, CancellationToken cancel)
+        {
+            var folders = libraryFolders.Select(x => Translate(x).TrimEnd('/')).ToList();
+            var unmatched = paths.ToList();
+            foreach (var missed in new[] { false, true })
+            {
+                var list = await GetFiles(kind, missed, cancel).ConfigureAwait(false);
+                if (!folders.Any(list.Folders.Contains))
+                {
+                    return new HashSet<string>();
+                }
+                unmatched = unmatched.Where(x => !list.Has(Translate(x).TrimEnd('/'))).ToList();
+                if (unmatched.Count == 0)
+                {
+                    break;
+                }
+            }
+            return new HashSet<string>(unmatched, StringComparer.Ordinal);
         }
 
         // Details
@@ -287,10 +353,12 @@ namespace Emby.Plugins.Chaptarr
 
         // Searching, for when something is identified by hand
 
-        public async Task<List<SearchMatch>> SearchBooks(string term, CancellationToken cancel)
+        public async Task<List<SearchMatch>> SearchBooks(string term, CancellationToken cancel,
+            MediaKind kind = MediaKind.Audiobook)
         {
             var result = await Search(term, cancel).ConfigureAwait(false);
-            return result.List("books").SelectMany(book => book.List("localAudiobookBooks").Select(copy =>
+            var copies = kind == MediaKind.Ebook ? "localEbookBooks" : "localAudiobookBooks";
+            return result.List("books").SelectMany(book => book.List(copies).Select(copy =>
                 new SearchMatch
                 {
                     Id = copy.Number("id"),

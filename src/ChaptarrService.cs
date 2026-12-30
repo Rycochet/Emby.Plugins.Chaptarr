@@ -286,6 +286,12 @@ namespace Emby.Plugins.Chaptarr
                 : Find(nameof(Audio), new InternalItemsQuery { Path = path }).OfType<Audio>().FirstOrDefault();
         }
 
+        public Book FindExistingBook(string path)
+        {
+            return string.IsNullOrEmpty(path) ? null
+                : Find(nameof(Book), new InternalItemsQuery { Path = path }).OfType<Book>().FirstOrDefault();
+        }
+
         /// <summary>Finds an album by its name and author, if there is only one.</summary>
         public MusicAlbum FindExistingAlbum(string name, string[] authors)
         {

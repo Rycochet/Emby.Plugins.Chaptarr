@@ -396,7 +396,7 @@ namespace Emby.Plugins.Chaptarr
 
         public bool Supports(BaseItem item)
         {
-            return item is MusicAlbum || item is MusicArtist || item is Audio;
+            return item is MusicAlbum || item is MusicArtist || item is Audio || item is Book;
         }
 
         public ImageType[] GetSupportedImages(BaseItem item)
@@ -436,8 +436,9 @@ namespace Emby.Plugins.Chaptarr
                 return author == 0 ? null
                     : (await _service.Client.GetAuthor(author, 0, cancel).ConfigureAwait(false)).Cover;
             }
-            var book = item is Audio
-                ? (await _service.Client.FindFile(item.Path, cancel).ConfigureAwait(false))?.BookId ?? 0
+            var book = item is Audio || item is Book
+                ? (await _service.Client.FindFile(item.Path, cancel,
+                    item is Book ? MediaKind.Ebook : MediaKind.Audiobook).ConfigureAwait(false))?.BookId ?? 0
                 : await _service.FindAlbum(item.InternalId, cancel).ConfigureAwait(false);
             book = book > 0 ? book : ChaptarrService.StoredId(item, 'b');
             return book == 0 ? null : (await _service.Client.GetBook(book, 0, cancel).ConfigureAwait(false)).Cover;
@@ -464,7 +465,7 @@ namespace Emby.Plugins.Chaptarr
         /// Finds the ID in Chaptarr, or 0. A new item doesn't have it yet at this point,
         /// but then it has just been recognised.
         /// </summary>
-        protected abstract int FindId(TItem item);
+        protected abstract Task<int> FindId(TItem item, CancellationToken cancel);
 
         protected abstract Task<string> FindSortName(TItem item, int id, CancellationToken cancel);
 
@@ -476,13 +477,13 @@ namespace Emby.Plugins.Chaptarr
             {
                 return ItemUpdateType.None;
             }
-            var id = FindId(item);
-            if (id == 0)
-            {
-                return ItemUpdateType.None;
-            }
             try
             {
+                var id = await FindId(item, cancellationToken).ConfigureAwait(false);
+                if (id == 0)
+                {
+                    return ItemUpdateType.None;
+                }
                 var sortName = await FindSortName(item, id, cancellationToken).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(sortName))
                 {
@@ -512,10 +513,10 @@ namespace Emby.Plugins.Chaptarr
         {
         }
 
-        protected override int FindId(MusicAlbum item)
+        protected override Task<int> FindId(MusicAlbum item, CancellationToken cancel)
         {
             var id = ChaptarrService.StoredId(item, 'b');
-            return id > 0 ? id : Service.RememberedAlbum(item.Name, item.AlbumArtists);
+            return Task.FromResult(id > 0 ? id : Service.RememberedAlbum(item.Name, item.AlbumArtists));
         }
 
         protected override async Task<string> FindSortName(MusicAlbum item, int id, CancellationToken cancel)
@@ -531,10 +532,10 @@ namespace Emby.Plugins.Chaptarr
         {
         }
 
-        protected override int FindId(MusicArtist item)
+        protected override Task<int> FindId(MusicArtist item, CancellationToken cancel)
         {
             var id = ChaptarrService.StoredId(item, 'a');
-            return id > 0 ? id : Service.RememberedAuthor(item.Name);
+            return Task.FromResult(id > 0 ? id : Service.RememberedAuthor(item.Name));
         }
 
         protected override async Task<string> FindSortName(MusicArtist item, int id, CancellationToken cancel)
@@ -555,7 +556,7 @@ namespace Emby.Plugins.Chaptarr
 
         public bool Supports(IHasProviderIds item)
         {
-            return item is MusicAlbum || item is MusicArtist || item is Audio;
+            return item is MusicAlbum || item is MusicArtist || item is Audio || item is Book;
         }
     }
 }

@@ -17,12 +17,28 @@ namespace Emby.Plugins.Chaptarr
         public int Code { get; }
     }
 
+    public enum MediaKind
+    {
+        Audiobook,
+        Ebook,
+    }
+
     public class FileMatch
     {
         public int BookId { get; set; }
         public int AuthorId { get; set; }
-        /// <summary>How many files the book has.</summary>
+        /// <summary>
+        /// How many files of the same type the book has. Those are parts, and one of each
+        /// type are different formats of the whole book.
+        /// </summary>
         public int Files { get; set; }
+    }
+
+    /// <summary>The series of each book in a library, by the ID in Emby.</summary>
+    public class LibraryBooks
+    {
+        public int Minimum { get; set; }
+        public Dictionary<long, IEnumerable<string>> Series { get; set; }
     }
 
     public class SeriesMatch
@@ -195,6 +211,28 @@ namespace Emby.Plugins.Chaptarr
                 ? to + path.Substring(from.Length) : path;
         }
 
+        private static readonly HashSet<string> AudioFiles = new HashSet<string>(
+            "m4b m4a mp3 flac ogg opus aac wma mp4 aax aa wav mka".Split(' '), StringComparer.OrdinalIgnoreCase);
+
+        private static readonly HashSet<string> EbookFiles = new HashSet<string>(
+            "epub pdf mobi azw azw3 kepub fb2 cbz cbr cb7 cbt lit djvu".Split(' '), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Whether a file can be a book, and isn't something like a cover.</summary>
+        public static bool IsBookFile(string path, MediaKind kind)
+        {
+            var extension = Extension(path);
+            return extension.Length > 0
+                && (kind == MediaKind.Ebook ? EbookFiles : AudioFiles).Contains(extension.Substring(1));
+        }
+
+        /// <summary>Gets the type of a file, like ".epub".</summary>
+        public static string Extension(string path)
+        {
+            var name = (path ?? "").Substring((path ?? "").LastIndexOf('/') + 1);
+            var dot = name.LastIndexOf('.');
+            return dot < 0 ? "" : name.Substring(dot).ToLowerInvariant();
+        }
+
         // Series
 
         /// <summary>Splits "Name #4" into the name and the position in the series.</summary>
@@ -251,26 +289,36 @@ namespace Emby.Plugins.Chaptarr
                 .Except(skipped ?? new string[0], StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        /// <summary>Finds the series that have enough books, but no collection yet.</summary>
+        /// <summary>
+        /// Finds the series that have enough books in one of the libraries, but no collection
+        /// yet. Those get the books of all the libraries.
+        /// </summary>
         public static Dictionary<string, List<long>> MissingCollections(
-            IEnumerable<KeyValuePair<long, IEnumerable<string>>> books, int minimum,
-            IEnumerable<string> existing, IEnumerable<string> skipped)
+            IEnumerable<LibraryBooks> libraries, IEnumerable<string> existing, IEnumerable<string> skipped)
         {
             var found = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+            var enough = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ignored = new HashSet<string>(existing.Concat(skipped), StringComparer.OrdinalIgnoreCase);
-            foreach (var book in books)
+            foreach (var library in libraries)
             {
-                foreach (var series in book.Value.Where(x => !string.IsNullOrWhiteSpace(x) && !ignored.Contains(x))
-                    .Distinct(StringComparer.OrdinalIgnoreCase))
+                var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var book in library.Series)
                 {
-                    if (!found.TryGetValue(series, out var ids))
+                    foreach (var series in book.Value.Where(x => !string.IsNullOrWhiteSpace(x) && !ignored.Contains(x))
+                        .Distinct(StringComparer.OrdinalIgnoreCase))
                     {
-                        found[series] = ids = new List<long>();
+                        if (!found.TryGetValue(series, out var ids))
+                        {
+                            found[series] = ids = new List<long>();
+                        }
+                        ids.Add(book.Key);
+                        counts.TryGetValue(series, out var count);
+                        counts[series] = count + 1;
                     }
-                    ids.Add(book.Key);
                 }
+                enough.UnionWith(counts.Where(x => x.Value >= Math.Max(library.Minimum, 1)).Select(x => x.Key));
             }
-            return found.Where(x => x.Value.Count >= Math.Max(minimum, 1))
+            return found.Where(x => enough.Contains(x.Key))
                 .ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
         }
 
@@ -304,11 +352,14 @@ namespace Emby.Plugins.Chaptarr
         /// Finds the tags for a file, like "Full Cast". An omnibus has to be in the names,
         /// as a summary often mentions one that the book is also in.
         /// </summary>
-        public static List<string> EditionTags(string path, IEnumerable<string> names, string summary)
+        public static List<string> EditionTags(string path, IEnumerable<string> names, string summary,
+            MediaKind kind = MediaKind.Audiobook)
         {
             var parts = (path ?? "").Split('/', '\\');
             var text = string.Join("\n", parts.Skip(Math.Max(0, parts.Length - 2)).Concat(names));
-            return EditionTagRules.Where(x => x.Value.IsMatch(text)
+            // The others are all about recordings
+            return EditionTagRules.Where(x => kind == MediaKind.Audiobook || x.Key == "Omnibus")
+                .Where(x => x.Value.IsMatch(text)
                     || (x.Key != "Omnibus" && x.Key != "Publisher's Pack" && x.Value.IsMatch(summary ?? "")))
                 .Select(x => x.Key).ToList();
         }

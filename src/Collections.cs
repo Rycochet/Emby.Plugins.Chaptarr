@@ -44,15 +44,28 @@ namespace Emby.Plugins.Chaptarr
             await OneAtATime.WaitAsync(cancel).ConfigureAwait(false);
             try
             {
+                var libraries = new List<LibraryBooks>();
+                var sortNames = new Dictionary<long, string>();
                 foreach (var folder in _library.GetVirtualFolders())
                 {
-                    var settings = folder.LibraryOptions;
-                    if (settings != null && settings.ImportCollections && long.TryParse(folder.ItemId, out var id)
-                        && ChaptarrService.IsTurnedOn(settings, nameof(MusicAlbum)))
+                    var type = folder.LibraryOptions?.ContentType == "books" ? nameof(Book) : nameof(MusicAlbum);
+                    if (folder.LibraryOptions?.ImportCollections == true && long.TryParse(folder.ItemId, out var id)
+                        && ChaptarrService.IsTurnedOn(folder.LibraryOptions, type))
                     {
-                        await Run(id, settings.MinCollectionItems, options.SkippedSeries, cancel).ConfigureAwait(false);
+                        var books = Find(type, new[] { id }).Where(x => ChaptarrService.StoredId(x, 'b') > 0).ToArray();
+                        foreach (var book in books)
+                        {
+                            sortNames[book.InternalId] = book.SortName;
+                        }
+                        libraries.Add(new LibraryBooks
+                        {
+                            Minimum = folder.LibraryOptions.MinCollectionItems,
+                            Series = books.Select(x => x.InternalId).Distinct().ToDictionary(x => x,
+                                x => _library.GetImportedCollections(x, cancel).Select(y => y.Name)),
+                        });
                     }
                 }
+                await Make(libraries, sortNames, ChaptarrData.Lines(options.SkippedSeries), cancel).ConfigureAwait(false);
             }
             finally
             {
@@ -60,15 +73,11 @@ namespace Emby.Plugins.Chaptarr
             }
         }
 
-        private async Task Run(long folder, int minimum, string skipped, CancellationToken cancel)
+        private async Task Make(IEnumerable<LibraryBooks> libraries, IReadOnlyDictionary<long, string> sortNames,
+            IEnumerable<string> skipped, CancellationToken cancel)
         {
-            var albums = Find(nameof(MusicAlbum), new[] { folder })
-                .Where(x => ChaptarrService.StoredId(x, 'b') > 0).ToArray();
-            var sortNames = albums.ToDictionary(x => x.InternalId, x => x.SortName);
-            var books = albums.Select(x => new KeyValuePair<long, IEnumerable<string>>(x.InternalId,
-                    _library.GetImportedCollections(x.InternalId, cancel).Select(y => y.Name)));
             var existing = Find(nameof(BoxSet), null).Select(x => x.Name);
-            var missing = ChaptarrData.MissingCollections(books, minimum, existing, ChaptarrData.Lines(skipped));
+            var missing = ChaptarrData.MissingCollections(libraries, existing, skipped);
             foreach (var series in missing)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -139,11 +148,11 @@ namespace Emby.Plugins.Chaptarr
             _maker = new CollectionMaker(library, collections, logManager);
         }
 
-        public string Name => "Make audiobook series collections";
+        public string Name => "Make book series collections";
 
         public string Key => "ChaptarrCollections";
 
-        public string Description => "Makes a collection for each series with enough audiobooks, "
+        public string Description => "Makes a collection for each series with enough books, "
             + "if that is turned on in the Chaptarr plugin.";
 
         public string Category => "Chaptarr";

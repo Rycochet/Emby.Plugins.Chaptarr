@@ -9,8 +9,8 @@ namespace Emby.Plugins.Chaptarr
         public override string EditorTitle => "Chaptarr";
 
         public override string EditorDescription =>
-            "After this, turn on Chaptarr in the settings of your audiobook library: for Artists, Albums "
-            + "and Audio, and for both metadata and images.";
+            "After this, turn on Chaptarr in the settings of your libraries, for both metadata and images. "
+            + "For audiobooks that is for Artists, Albums and Audio, and for ebooks it is for Books.";
 
         [DisplayName("Chaptarr URL")]
         [Description("Like http://chaptarr:8789, with the URL base if you use one. It has to go straight to "
@@ -22,13 +22,23 @@ namespace Emby.Plugins.Chaptarr
         [IsPassword]
         public string ApiKey { get; set; } = "";
 
-        [DisplayName("Audiobooks folder in Emby")]
-        [Description("Only needed if Chaptarr has a different path for the same folder.")]
+        [DisplayName("Books folder in Emby")]
+        [Description("Only needed if Chaptarr has a different path for the same folder. If you have both "
+            + "audiobooks and ebooks, use the folder that they are both in.")]
         public string EmbyPath { get; set; } = "";
 
         [DisplayName("The same folder in Chaptarr")]
         [Description("Fill in both of these, or neither.")]
         public string ChaptarrPath { get; set; } = "";
+
+        [DisplayName("Ignore unmatched audiobooks")]
+        [Description("Leaves out the files that Chaptarr doesn't know, from the next library scan. They are "
+            + "added once they're matched in Chaptarr. The files themselves aren't touched.")]
+        public bool IgnoreUnmatchedAudiobooks { get; set; } = true;
+
+        [DisplayName("Ignore unmatched ebooks")]
+        [Description("The same for ebooks.")]
+        public bool IgnoreUnmatchedEbooks { get; set; } = true;
 
         [DisplayName("Simplify book titles")]
         [Description("Leaves out the subtitle, series part and \"(Un)abridged\".")]

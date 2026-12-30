@@ -66,6 +66,121 @@ namespace Emby.Plugins.Chaptarr.Tests
         }
     }
 
+    public class UnmatchedTests
+    {
+        private static readonly string[] Library = { "/b" };
+
+        private static async Task<string> Unmatched(ChaptarrClient client, params string[] paths)
+        {
+            return string.Join("|", await client.FindUnmatched(MediaKind.Ebook, Library, paths, default));
+        }
+
+        [Fact]
+        public async Task OnlyReturnsWhatChaptarrDoesNotKnow()
+        {
+            var client = new FakeChaptarr().File(1, 7, "/b/One/First/1.epub").Client();
+            Assert.Equal("", await Unmatched(client, "/b", "/b/One", "/b/One/First", "/b/One/First/1.epub"));
+            Assert.Equal("/b/Two|/b/One/Fir|/b/One/First/2.epub",
+                await Unmatched(client, "/b/Two", "/b/One", "/b/One/Fir", "/b/One/First/2.epub", "/b/One/First/1.epub"));
+        }
+
+        [Fact]
+        public async Task NothingIsUnmatchedWithoutAnyMatches()
+        {
+            Assert.Equal("", await Unmatched(new FakeChaptarr().Client(), "/b/One"));
+            Assert.Equal("", await Unmatched(new FakeChaptarr().File(1, 7, "/other/1.epub").Client(), "/b/One"));
+        }
+
+        // People keep their books in all kinds of folders
+        [Theory]
+        [InlineData("/b/1.epub", "/b/2.epub", "/b/2.epub")]
+        [InlineData("/b/One/1.epub", "/b/One/2.epub", "/b/One/2.epub")]
+        [InlineData("/b/One/Saga/01 - First (12)/1 - One.epub", "/b/One/Saga/02 - Second (13)", "/b/One/Saga/02 - Second (13)")]
+        [InlineData("/b/Books/A-F/One/1.epub", "/b/Books/A-F", "")]
+        [InlineData("/b/One.Two/1.epub", "/b/One", "/b/One")]
+        public async Task AnyFolderLayout(string known, string other, string expected)
+        {
+            var client = new FakeChaptarr().File(1, 7, known).Client();
+            Assert.Equal(expected, await Unmatched(client, known, other));
+        }
+
+        [Fact]
+        public async Task WindowsPaths()
+        {
+            var client = new FakeChaptarr().File(1, 7, @"D:\Books\One\1.epub").Client();
+            var found = await client.FindUnmatched(MediaKind.Ebook, new[] { @"D:\Books\" },
+                new[] { @"D:\Books\One", @"D:\Books\One\1.epub", @"D:\Books\Two" }, default);
+            Assert.Equal(new[] { @"D:\Books\Two" }, found);
+        }
+
+        [Fact]
+        public async Task FormatsAreNotParts()
+        {
+            var client = new FakeChaptarr().File(1, 7, "/b/1.epub", "/b/1.PDF")
+                .File(2, 7, "/b/2a.epub", "/b/2b.epub", "/b/2.pdf").Client();
+            Assert.Equal(1, (await client.FindFile("/b/1.epub", default)).Files);
+            Assert.Equal(1, (await client.FindFile("/b/1.PDF", default)).Files);
+            Assert.Equal(2, (await client.FindFile("/b/2a.epub", default)).Files);
+            Assert.Equal(1, (await client.FindFile("/b/2.pdf", default)).Files);
+        }
+
+        [Fact]
+        public async Task UsesThePathSettings()
+        {
+            var client = new FakeChaptarr().File(1, 7, "/c/One/1.epub").Client("/b", "/c");
+            Assert.Equal("/b/Two", await Unmatched(client, "/b/One", "/b/One/1.epub", "/b/Two"));
+        }
+
+        [Fact]
+        public async Task LooksAgainForNewFiles()
+        {
+            var server = new FakeChaptarr().File(1, 7, "/b/One/1.epub");
+            var client = server.Client();
+            Assert.Equal("/b/Two", await Unmatched(client, "/b/Two"));
+            server.File(2, 8, "/b/Two/2.epub").Now += TimeSpan.FromMinutes(6);
+            Assert.Equal("", await Unmatched(client, "/b/Two"));
+        }
+
+        [Fact]
+        public async Task FailsWithoutAList()
+        {
+            var client = new FakeChaptarr { Error = new ChaptarrException("off") }.Client();
+            await Assert.ThrowsAsync<ChaptarrException>(() => Unmatched(client, "/b/One"));
+        }
+
+        [Fact]
+        public async Task TheKindsAreSeparate()
+        {
+            var server = new FakeChaptarr().File(1, 7, "/b/1");
+            var client = server.Client();
+            await client.FindFile("/b/1", default);
+            Assert.Equal(1, server.Count("/api/v1/book/ids?mediaType=audiobook&"));
+            Assert.Equal(0, server.Count("/api/v1/book/ids?mediaType=ebook&"));
+            Assert.Equal(1, (await client.FindFile("/b/1", default, MediaKind.Ebook)).BookId);
+            Assert.Equal(1, server.Count("/api/v1/book/ids?mediaType=ebook&"));
+        }
+
+        [Theory]
+        [InlineData("/b/x.EPUB", true, false)]
+        [InlineData("/b/x.pdf", true, false)]
+        [InlineData("/b/x.m4b", false, true)]
+        [InlineData("/b/cover.jpg", false, false)]
+        [InlineData("/b/epub", false, false)]
+        [InlineData(null, false, false)]
+        public void BookFiles(string path, bool ebook, bool audio)
+        {
+            Assert.Equal(ebook, ChaptarrData.IsBookFile(path, MediaKind.Ebook));
+            Assert.Equal(audio, ChaptarrData.IsBookFile(path, MediaKind.Audiobook));
+        }
+
+        [Fact]
+        public void EbooksOnlyHaveTheOmnibusTag()
+        {
+            Assert.Equal(new[] { "Omnibus" }, ChaptarrData.EditionTags(
+                "/b/One/Unabridged Omnibus/x.epub", new string[0], "Full cast", MediaKind.Ebook));
+        }
+    }
+
     public class IndexTests
     {
         private static async Task<int?> Find(ChaptarrClient client, string path)
@@ -119,7 +234,7 @@ namespace Emby.Plugins.Chaptarr.Tests
             var client = server.Client();
             Assert.Equal(250, await Find(client, "/b/250"));
             Assert.Equal(3, server.Count("/api/v1/bookfile"));
-            Assert.Equal(250, (await client.GetIndex(TimeSpan.MaxValue, default)).Count);
+            Assert.Equal(1, await Find(client, "/b/1"));
         }
 
         [Fact]
@@ -132,7 +247,9 @@ namespace Emby.Plugins.Chaptarr.Tests
             }
             var client = server.Client();
             Assert.Equal(41, await Find(client, "/b/41"));
-            Assert.Equal(99, (await client.GetIndex(TimeSpan.MaxValue, default)).Count);
+            Assert.Equal(43, await Find(client, "/b/43"));
+            Assert.Equal(100, await Find(client, "/b/100"));
+            Assert.Null(await Find(client, "/b/42"));
         }
 
         [Fact]
@@ -458,10 +575,16 @@ namespace Emby.Plugins.Chaptarr.Tests
             };
             var skipped = ChaptarrData.Lines(" Skip me \r\n\r\nOther");
             Assert.Equal(new[] { "Skip me", "Other" }, skipped);
-            var found = ChaptarrData.MissingCollections(books, 3, new[] { "Old" }, skipped);
+            var found = ChaptarrData.MissingCollections(new[] { new LibraryBooks { Minimum = 3, Series = books } }, new[] { "Old" }, skipped);
             Assert.Equal(new long[] { 1, 2, 3 }, Assert.Single(found).Value);
             Assert.Equal("World", Assert.Single(found).Key);
-            Assert.Equal(new[] { "Saga", "World" }, ChaptarrData.MissingCollections(books, 0, new[] { "Old" }, skipped).Keys);
+            Assert.Equal(new[] { "Saga", "World" }, ChaptarrData.MissingCollections(new[] { new LibraryBooks { Series = books } }, new[] { "Old" }, skipped).Keys);
+            // Enough in one library is enough, and then it gets the books of both
+            var ebooks = new Dictionary<long, IEnumerable<string>> { [9] = new[] { "Saga", "Few" }, [10] = new[] { "World" } };
+            var both = new[] { new LibraryBooks { Minimum = 2, Series = books }, new LibraryBooks { Minimum = 10, Series = ebooks } };
+            found = ChaptarrData.MissingCollections(both, new[] { "Old" }, skipped);
+            Assert.Equal(new[] { "Saga", "World" }, found.Keys);
+            Assert.Equal(new long[] { 1, 2, 9 }, found["saga"]);
             var series = new SeriesMatch { All = new List<string> { "Saga", "Skip Me" } };
             Assert.Equal(new[] { "Saga" }, ChaptarrData.CollectionNames(series, skipped));
         }
