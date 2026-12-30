@@ -7,6 +7,8 @@ Books are matched on the path of the file. Chaptarr already knows which book
 each file is, so there is no guessing by title, and your folders can be laid out in
 any way that Chaptarr can handle.
 
+This isn't an official Chaptarr plugin.
+
 ## Before you start
 
 - Emby and Chaptarr both need to see the same files. The folder can have a
@@ -15,8 +17,9 @@ any way that Chaptarr can handle.
 
 ## Installing
 
-1. Build it (see below), and copy `Emby.Plugins.Chaptarr.dll` to the `plugins`
-   folder in Emby's data folder.
+1. Download `Emby.Plugins.Chaptarr.dll` from the
+   [releases](https://github.com/Rycochet/Emby.Plugins.Chaptarr/releases), and copy it
+   to the `plugins` folder in Emby's data folder.
 2. Restart Emby.
 3. Fill in the settings under **Plugins > Chaptarr**.
 4. Edit your libraries. Turn on **Chaptarr** for both metadata and images, and turn the
@@ -108,4 +111,6 @@ With the .NET 8 SDK:
 ## Licence
 
 [GPL-3.0](LICENSE). The rules for picking series, narrators and editions are the
-same as in the Plex agent, Chaptarr.bundle.
+same as in the Plex agent, Chaptarr.bundle. The icon is
+[Chaptarr's own logo](https://github.com/Chaptarr/chaptarr/tree/develop/Logo), which is
+also GPL-3.0.
