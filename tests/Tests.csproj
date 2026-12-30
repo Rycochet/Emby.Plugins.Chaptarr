@@ -8,6 +8,7 @@
   <ItemGroup>
     <!-- The parts that don't need Emby -->
     <Compile Include="../src/ChaptarrData.cs" />
+    <Compile Include="../src/Genres.cs" />
     <Compile Include="../src/ChaptarrClient.cs" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />

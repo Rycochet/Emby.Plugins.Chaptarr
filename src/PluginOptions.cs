@@ -37,10 +37,27 @@ namespace Emby.Plugins.Chaptarr
         [DisplayName("Sort authors by last name")]
         public bool SortAuthorsByLastName { get; set; } = true;
 
+        [DisplayName("Only use common genres")]
+        [Description("Leaves out the names, places and reading lists that are often mixed in with the genres, "
+            + "and uses the same name for the same genre.")]
+        public bool CommonGenres { get; set; } = true;
+
         [DisplayName("Most genres to add")]
         [Description("0 for all of them.")]
         [MinValue(0)]
         [MaxValue(50)]
         public int GenreLimit { get; set; } = 5;
+
+        [DisplayName("Make collections for series")]
+        [Description("Makes a collection for each series with enough books, after a library scan and once a day. "
+            + "Importing collections also has to be on in the library, which is where the minimum number of "
+            + "items is set.")]
+        public bool CreateCollections { get; set; }
+
+        [DisplayName("Series to skip")]
+        [Description("Series that shouldn't become a collection, one on each line. Collections that already "
+            + "exist aren't removed, so delete those yourself.")]
+        [EditMultiline(6)]
+        public string SkippedSeries { get; set; } = "";
     }
 }

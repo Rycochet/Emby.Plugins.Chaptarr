@@ -145,6 +145,9 @@ namespace Emby.Plugins.Chaptarr
         {
         }
 
+        /// <summary>Leaves out the files that Chaptarr doesn't know from the log.</summary>
+        public bool Quiet { get; set; }
+
         protected override async Task<bool> Fill(Audio item, SongInfo info, CancellationToken cancel)
         {
             var file = await Service.Client.FindFile(info.Path, cancel).ConfigureAwait(false);
@@ -152,10 +155,14 @@ namespace Emby.Plugins.Chaptarr
             var id = file?.BookId ?? ChaptarrService.StoredId(info, 'b');
             if (id == 0)
             {
-                Service.Log.Info("Not in Chaptarr: {0}", info.Path);
+                if (!Quiet)
+                {
+                    Service.Log.Info("Not in Chaptarr: {0}", info.Path);
+                }
                 return false;
             }
-            var book = await Service.Client.GetBook(id, Service.Options.GenreLimit, cancel).ConfigureAwait(false);
+            var book = await Service.Client.GetBook(id, Service.Options.GenreLimit, cancel,
+                Service.Options.CommonGenres).ConfigureAwait(false);
             if (book.Title.Length == 0)
             {
                 return false;
@@ -176,6 +183,7 @@ namespace Emby.Plugins.Chaptarr
             {
                 item.Composers = Links(book.Narrators);
             }
+            item.Tags = ChaptarrData.EditionTags(info.Path, book.Narrators, book.Summary).ToArray();
             Service.Remember(title, book);
             return true;
         }
@@ -192,6 +200,99 @@ namespace Emby.Plugins.Chaptarr
             to.ArtistItems = Links(from.Artists);
             to.AlbumArtistItems = Links(from.AlbumArtists);
             to.Composers = Links(from.Composers.Select(x => x.Name));
+            to.Tags = from.Tags;
+        }
+    }
+
+    /// <summary>
+    /// Fills in the files again after the normal providers. Those only fill in what is
+    /// missing when a refresh doesn't replace everything, and by then Emby has already
+    /// put back what is in the tags.
+    /// </summary>
+    public class AudioKeeper : ICustomMetadataProvider<Audio>
+    {
+        private readonly AudioProvider _provider;
+
+        public AudioKeeper(ILibraryManager library, ILogManager logManager)
+        {
+            _provider = new AudioProvider(library, logManager) { Quiet = true };
+        }
+
+        public string Name => "Chaptarr";
+
+        public async Task<ItemUpdateType> FetchAsync(MetadataResult<Audio> itemResult, MetadataRefreshOptions options,
+            LibraryOptions libraryOptions, CancellationToken cancellationToken)
+        {
+            var item = itemResult.Item;
+            // This is also called for the files of other libraries, like music
+            if (item == null || item.IsLocked || !ChaptarrService.IsTurnedOn(libraryOptions, nameof(Audio)))
+            {
+                return ItemUpdateType.None;
+            }
+            var info = new SongInfo { Path = item.Path, Name = item.Name, ProviderIds = item.ProviderIds };
+            MetadataResult<Audio> found;
+            try
+            {
+                found = await _provider.GetMetadata(info, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ChaptarrException)
+            {
+                // Already in the log, and there was nothing from Chaptarr to keep
+                return ItemUpdateType.None;
+            }
+            return found.HasMetadata && Apply(found.Item, item) ? ItemUpdateType.MetadataDownload : ItemUpdateType.None;
+        }
+
+        /// <summary>Copies what Chaptarr has, and returns whether that changed anything.</summary>
+        private static bool Apply(Audio from, Audio to)
+        {
+            var changed = false;
+
+            void Set<T>(bool locked, T value, T existing, Action<T> set)
+            {
+                if (!locked && value != null && !Equals(value, existing))
+                {
+                    set(value);
+                    changed = true;
+                }
+            }
+
+            void SetLinks(bool locked, LinkedItemInfo[] value, LinkedItemInfo[] existing, Action<LinkedItemInfo[]> set)
+            {
+                if (!locked && value != null && value.Length > 0
+                    && !value.Select(x => x.Name).SequenceEqual((existing ?? new LinkedItemInfo[0]).Select(x => x.Name)))
+                {
+                    set(value);
+                    changed = true;
+                }
+            }
+
+            Set(false, from.GetProviderId(ChaptarrService.ProviderId), to.GetProviderId(ChaptarrService.ProviderId),
+                x => to.SetProviderId(ChaptarrService.ProviderId, x));
+            Set(to.IsFieldLocked(MetadataFields.Name), string.IsNullOrEmpty(from.Name) ? null : from.Name, to.Name,
+                x => to.Name = x);
+            Set(to.IsFieldLocked(MetadataFields.Overview), from.Overview, to.Overview, x => to.Overview = x);
+            Set(false, from.Album, to.Album, x => to.Album = x);
+            Set(false, from.PremiereDate, to.PremiereDate, x => to.PremiereDate = x);
+            Set(false, from.ProductionYear, to.ProductionYear, x => to.ProductionYear = x);
+            Set(false, from.CommunityRating, to.CommunityRating, x => to.CommunityRating = x);
+            // Emby only has the genres and tags of the file here for some kinds of refresh, so
+            // using those as well would make them come and go
+            if (!to.IsFieldLocked(MetadataFields.Genres) && !from.Genres.SequenceEqual(to.Genres))
+            {
+                to.SetGenres(from.Genres);
+                changed = true;
+            }
+            var tags = from.Tags ?? new string[0];
+            if (!to.IsFieldLocked(MetadataFields.Tags) && !tags.SequenceEqual(to.Tags ?? new string[0]))
+            {
+                to.Tags = tags;
+                changed = true;
+            }
+            SetLinks(false, from.ArtistItems, to.ArtistItems, x => to.ArtistItems = x);
+            SetLinks(false, from.AlbumArtistItems, to.AlbumArtistItems, x => to.AlbumArtistItems = x);
+            SetLinks(false, from.Composers, to.Composers, x => to.Composers = x);
+            return changed;
         }
     }
 
@@ -213,15 +314,17 @@ namespace Emby.Plugins.Chaptarr
             {
                 return false;
             }
-            var book = await Service.Client.GetBook(id, Service.Options.GenreLimit, cancel).ConfigureAwait(false);
+            var book = await Service.Client.GetBook(id, Service.Options.GenreLimit, cancel,
+                Service.Options.CommonGenres).ConfigureAwait(false);
             if (book.Title.Length == 0)
             {
                 return false;
             }
             item.Name = FillBook(item, book);
-            if (book.Series.Name.Length > 0)
+            foreach (var collection in ChaptarrData.CollectionNames(book.Series,
+                ChaptarrData.Lines(Service.Options.SkippedSeries)))
             {
-                item.AddCollection(book.Series.Name);
+                item.AddCollection(collection);
             }
             return true;
         }
@@ -256,7 +359,8 @@ namespace Emby.Plugins.Chaptarr
             {
                 return false;
             }
-            var author = await Service.Client.GetAuthor(id, Service.Options.GenreLimit, cancel).ConfigureAwait(false);
+            var author = await Service.Client.GetAuthor(id, Service.Options.GenreLimit, cancel,
+                Service.Options.CommonGenres).ConfigureAwait(false);
             item.SetProviderId(ChaptarrService.ProviderId, "a" + id);
             item.Overview = author.Summary.Length > 0 ? author.Summary : null;
             item.SetGenres(author.Genres);
@@ -307,14 +411,20 @@ namespace Emby.Plugins.Chaptarr
             try
             {
                 var cover = await FindCover(item, cancellationToken).ConfigureAwait(false);
-                return cover == null ? null
+                return cover == null ? NoPicture()
                     : await _service.GetPicture(cover, cancellationToken).ConfigureAwait(false);
             }
             catch (ChaptarrException error)
             {
                 _service.Log.Error("No picture for {0}: {1}", item.Path ?? item.Name, error.Message);
-                return null;
+                return NoPicture();
             }
+        }
+
+        /// <summary>Emby logs an error if it gets null instead.</summary>
+        private static DynamicImageResponse NoPicture()
+        {
+            return new DynamicImageResponse();
         }
 
         private async Task<string> FindCover(BaseItem item, CancellationToken cancel)

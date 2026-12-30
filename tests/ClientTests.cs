@@ -436,5 +436,78 @@ namespace Emby.Plugins.Chaptarr.Tests
         {
             Assert.Equal(ChaptarrData.CompareName("Zo\u00eb A. Writer"), ChaptarrData.CompareName("zo\u00eb a writer"));
         }
+
+        [Fact]
+        public void CollectionsAreAllSeriesWithoutTheirOrder()
+        {
+            var series = new SeriesMatch { All = new List<string> { "The Saga", "The Saga (Publication Order)",
+                "Realms Chronological", "Realms - Publication Order", "Wide Universe", "Reading Orders" } };
+            Assert.Equal(new[] { "The Saga", "Realms", "Wide Universe", "Reading Orders" },
+                ChaptarrData.CollectionNames(series));
+        }
+
+        [Fact]
+        public void MissingCollectionsHaveEnoughBooks()
+        {
+            var books = new Dictionary<long, IEnumerable<string>>
+            {
+                [1] = new[] { "Saga", "World", "Old", "Skip Me" },
+                [2] = new[] { "SAGA", "World", "old", "skip me", "world" },
+                [3] = new[] { "World", "Old", "Skip Me", "" },
+                [4] = new string[0],
+            };
+            var skipped = ChaptarrData.Lines(" Skip me \r\n\r\nOther");
+            Assert.Equal(new[] { "Skip me", "Other" }, skipped);
+            var found = ChaptarrData.MissingCollections(books, 3, new[] { "Old" }, skipped);
+            Assert.Equal(new long[] { 1, 2, 3 }, Assert.Single(found).Value);
+            Assert.Equal("World", Assert.Single(found).Key);
+            Assert.Equal(new[] { "Saga", "World" }, ChaptarrData.MissingCollections(books, 0, new[] { "Old" }, skipped).Keys);
+            var series = new SeriesMatch { All = new List<string> { "Saga", "Skip Me" } };
+            Assert.Equal(new[] { "Saga" }, ChaptarrData.CollectionNames(series, skipped));
+        }
+
+        [Theory]
+        [InlineData("/a/2020 - Toy Soldiers Books 1-6 Box Set/x.m4b", "", "", "Omnibus")]
+        [InlineData("/a/Sam - The Publisher's Pack/x.m4b", "", "", "Publisher's Pack")]
+        [InlineData("/a/Theft [Dramatized Adaptation]/x.m4b", "full cast, Nar One", "", "Dramatized|Full Cast")]
+        [InlineData("/a/An Audible Original Drama/x.m4b", "", "With a full-cast.", "Dramatized|Full Cast")]
+        [InlineData("/a/Dirk/x.m4b", "Dirk (abridged) #1", "", "Abridged")]
+        [InlineData("/a/Dirk/x.m4b", "", "Complete and unabridged.", "Unabridged")]
+        [InlineData("/a/One/x.m4b", "One Series #1", "Dramatis personae. Also in the omnibus, books 1-3.", "")]
+        [InlineData("/Omnibus/Author/One/x.m4b", "", null, "")]
+        [InlineData(null, "", null, "")]
+        public void EditionTags(string path, string name, string summary, string expected)
+        {
+            var found = ChaptarrData.EditionTags(path, new[] { name }, summary);
+            Assert.Equal(expected, string.Join("|", found));
+            // They stay the same the next time
+            Assert.Equal(found, ChaptarrData.EditionTags(path, found.Concat(new[] { name }), summary));
+        }
+
+        // Common genres
+
+        [Theory]
+        [InlineData("fantasy|Audiobook|Fiction|FANTASY FICTION|Magic", "Fantasy")]
+        [InlineData("Dystopia|Dystopian|Ebooks|1735854444086|Nazi Party", "Dystopian")]
+        [InlineData("Romance; Fantasy|Fiction / Science Fiction / General", "Romance|Fantasy|Science Fiction")]
+        [InlineData("Post Apocalyptic|Sci-Fi|Action and Adventure", "Post-Apocalyptic|Science Fiction|Adventure")]
+        [InlineData("Mystery, Thriller & Suspense", "Thriller")]
+        [InlineData("Science Fiction & Fantasy", "Science Fiction & Fantasy")]
+        [InlineData("Science Fiction & Fantasy|Epic Fantasy", "Epic Fantasy")]
+        [InlineData("Science Fiction and Fantasy|Space Opera|Science Fiction", "Space Opera|Science Fiction")]
+        [InlineData("Alternative histories (Fiction)|Children\u2019s stories", "Alternate History|Children's")]
+        [InlineData("to-read|Claire's Books.Discworld", "")]
+        public void CommonGenres(string given, string expected)
+        {
+            Assert.Equal(expected, string.Join("|", Genres.Pick(given.Split('|'))));
+        }
+
+        [Fact]
+        public void CommonGenresAreLimitedAfterwards()
+        {
+            var given = new[] { "Fiction", "Ebooks", "Fantasy", "Magic", "Horror", "Romance" };
+            Assert.Equal(new[] { "Fantasy", "Horror" }, ChaptarrData.PickGenres(given, 2, true));
+            Assert.Equal(new[] { "Fiction", "Ebooks" }, ChaptarrData.PickGenres(given, 2));
+        }
     }
 }

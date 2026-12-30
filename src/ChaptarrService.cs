@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Logging;
 
@@ -159,6 +160,13 @@ namespace Emby.Plugins.Chaptarr
                 result.SetFormatFromMimeType(response.Content.Headers.ContentType?.MediaType ?? "image/jpeg");
                 return result;
             }
+        }
+
+        /// <summary>Whether a library gets the details of a type of item from Chaptarr.</summary>
+        public static bool IsTurnedOn(LibraryOptions options, string type)
+        {
+            return options?.TypeOptions?.Any(x => x.Type == type
+                && x.MetadataFetchers != null && x.MetadataFetchers.Contains(ProviderId)) == true;
         }
 
         // Finding what an item is

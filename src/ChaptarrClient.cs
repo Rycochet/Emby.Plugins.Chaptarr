@@ -235,7 +235,8 @@ namespace Emby.Plugins.Chaptarr
 
         // Details
 
-        public async Task<BookDetails> GetBook(int id, int genreLimit, CancellationToken cancel)
+        public async Task<BookDetails> GetBook(int id, int genreLimit, CancellationToken cancel,
+            bool commonGenres = false)
         {
             var book = await GetRecent("/api/v1/book/" + id, cancel).ConfigureAwait(false);
             var editions = await GetRecent("/api/v1/edition?bookId=" + id, cancel).ConfigureAwait(false);
@@ -254,7 +255,7 @@ namespace Emby.Plugins.Chaptarr
                 Summary = ChaptarrData.CleanHtml(overview.Length > 0 ? overview : edition.Text("overview")),
                 Rating = rating.ValueKind == JsonValueKind.Number
                     ? (float)Math.Min(Math.Round(rating.GetDouble() * 2, 1), 10) : 0,
-                Genres = ChaptarrData.PickGenres(book.Texts("genres"), genreLimit),
+                Genres = ChaptarrData.PickGenres(book.Texts("genres"), genreLimit, commonGenres),
                 Cover = ChaptarrData.CoverPath(book, "cover"),
             };
             var date = book.Text("releaseDate");
@@ -267,7 +268,8 @@ namespace Emby.Plugins.Chaptarr
             return details;
         }
 
-        public async Task<AuthorDetails> GetAuthor(int id, int genreLimit, CancellationToken cancel)
+        public async Task<AuthorDetails> GetAuthor(int id, int genreLimit, CancellationToken cancel,
+            bool commonGenres = false)
         {
             var author = await GetRecent("/api/v1/author/" + id, cancel).ConfigureAwait(false);
             var name = author.Text("authorName").Trim();
@@ -278,7 +280,7 @@ namespace Emby.Plugins.Chaptarr
                 Name = name,
                 SortName = sortName.Length > 0 ? sortName : name,
                 Summary = ChaptarrData.CleanHtml(author.Text("overview")),
-                Genres = ChaptarrData.PickGenres(author.Texts("genres"), genreLimit),
+                Genres = ChaptarrData.PickGenres(author.Texts("genres"), genreLimit, commonGenres),
                 Cover = ChaptarrData.CoverPath(author, "poster"),
             };
         }

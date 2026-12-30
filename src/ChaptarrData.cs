@@ -123,6 +123,10 @@ namespace Emby.Plugins.Chaptarr
         private static readonly Regex WideSeriesName = new Regex(
             @"\buniverse\b|\bchronological\b|\b(publication|reading) order\b", RegexOptions.IgnoreCase);
 
+        // The same series is often listed once for each order that it can be read in
+        private static readonly Regex SeriesOrder = new Regex(
+            @"[\s:(-]*\b(chronological|publication|reading|author's preferred)(\s+order)?\)?\s*$", RegexOptions.IgnoreCase);
+
         // Anything that isn't Latin letters, accents or normal punctuation
         private static readonly Regex OtherAlphabet = new Regex(@"[^\u0000-\u024f\u1e00-\u1eff\u2000-\u206f]");
 
@@ -240,6 +244,75 @@ namespace Emby.Plugins.Chaptarr
             };
         }
 
+        /// <summary>Finds the collections that a book belongs in, which are all of its series.</summary>
+        public static List<string> CollectionNames(SeriesMatch series, IEnumerable<string> skipped = null)
+        {
+            return Unique(series.All.Select(x => SeriesOrder.Replace(x, "")).Where(x => x.Length > 0))
+                .Except(skipped ?? new string[0], StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>Finds the series that have enough books, but no collection yet.</summary>
+        public static Dictionary<string, List<long>> MissingCollections(
+            IEnumerable<KeyValuePair<long, IEnumerable<string>>> books, int minimum,
+            IEnumerable<string> existing, IEnumerable<string> skipped)
+        {
+            var found = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+            var ignored = new HashSet<string>(existing.Concat(skipped), StringComparer.OrdinalIgnoreCase);
+            foreach (var book in books)
+            {
+                foreach (var series in book.Value.Where(x => !string.IsNullOrWhiteSpace(x) && !ignored.Contains(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!found.TryGetValue(series, out var ids))
+                    {
+                        found[series] = ids = new List<long>();
+                    }
+                    ids.Add(book.Key);
+                }
+            }
+            return found.Where(x => x.Value.Count >= Math.Max(minimum, 1))
+                .ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Splits a setting that has one value on each line.</summary>
+        public static List<string> Lines(string value)
+        {
+            return (value ?? "").Split('\r', '\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        }
+
+        // Tags
+
+        // What kind of recording it is. Chaptarr has an omnibus field, but that's also
+        // on for many normal books
+        private static readonly KeyValuePair<string, Regex>[] EditionTagRules =
+        {
+            TagRule("Abridged", @"\babridged\b"),
+            TagRule("Dramatized", @"\bdramati[sz](ed|ation)\b|\b(audio|original) drama\b"),
+            TagRule("Full Cast", @"\bfull[- ]cast\b"),
+            TagRule("Omnibus", @"\bomnibus\b|\bbox(ed)? ?sets?\b|\bbooks?\s*\d+\s*(-|\u2013|to|&|and)\s*\d+"
+                + @"|\bcomplete (series|collection|trilogy|saga|chronicles)\b"),
+            TagRule("Publisher's Pack", @"\bpublisher.?s pack\b"),
+            TagRule("Unabridged", @"\bunabridged\b"),
+        };
+
+        private static KeyValuePair<string, Regex> TagRule(string tag, string pattern)
+        {
+            return new KeyValuePair<string, Regex>(tag, new Regex(pattern, RegexOptions.IgnoreCase));
+        }
+
+        /// <summary>
+        /// Finds the tags for a file, like "Full Cast". An omnibus has to be in the names,
+        /// as a summary often mentions one that the book is also in.
+        /// </summary>
+        public static List<string> EditionTags(string path, IEnumerable<string> names, string summary)
+        {
+            var parts = (path ?? "").Split('/', '\\');
+            var text = string.Join("\n", parts.Skip(Math.Max(0, parts.Length - 2)).Concat(names));
+            return EditionTagRules.Where(x => x.Value.IsMatch(text)
+                    || (x.Key != "Omnibus" && x.Key != "Publisher's Pack" && x.Value.IsMatch(summary ?? "")))
+                .Select(x => x.Key).ToList();
+        }
+
         // Fields
 
         /// <summary>Finds the edition that Chaptarr uses for a book.</summary>
@@ -279,8 +352,9 @@ namespace Emby.Plugins.Chaptarr
         }
 
         /// <summary>Removes repeats and pointless genres. A limit of 0 means all of them.</summary>
-        public static List<string> PickGenres(IEnumerable<string> genres, int limit)
+        public static List<string> PickGenres(IEnumerable<string> genres, int limit, bool commonOnly = false)
         {
+            genres = commonOnly ? Genres.Pick(genres) : genres;
             var found = Unique(genres).Where(x => !IgnoredGenres.Contains(x.ToLowerInvariant()));
             return (limit > 0 ? found.Take(limit) : found).ToList();
         }

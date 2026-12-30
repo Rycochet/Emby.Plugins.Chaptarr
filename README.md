@@ -34,7 +34,10 @@ and artists follow from those.
 | Audiobooks folder in Emby / in Chaptarr | Only needed if the paths differ. Fill in both or neither. |
 | Simplify book titles | Leaves out the subtitle, series part and "(Un)abridged". |
 | Sort authors by last name | |
+| Only use common genres | Leaves out the names, places and reading lists that are often mixed in with the genres. The list is in `src/Genres.cs`. |
 | Most genres to add | 0 for all of them. |
+| Make collections for series | Off by default. Needs importing collections to be on in the library, which also has the minimum number of items. |
+| Series to skip | One on each line. Refresh the books of a series after you take it off the list. |
 
 ## Where things end up
 
@@ -43,7 +46,7 @@ and artists follow from those.
 | Author | Artist and album artist |
 | Book | Album. A book with a single file also gives that its title |
 | Narrators | Composers |
-| Series | The sort title of the album, and a collection if importing those is on in the library |
+| Series | The main one is in the sort title of the album. All of them are collections, if importing those is on in the library |
 
 Emby has nowhere to put the publisher for these.
 
@@ -57,9 +60,17 @@ but not which one your copy has.
   also identify them by hand in Emby, but Chaptarr wins for files that it knows.
 - Emby puts files with the same album name and author together. Two different
   books that share both end up as one album.
-- To update books that Emby already has, refresh them with "Replace all metadata".
-  Searching for missing metadata lets the file tags replace the details from
-  Chaptarr.
+- The details from Chaptarr also win over those in the files when you search for
+  missing metadata. Lock a field in Emby to keep your own.
+- The tags in the files are mostly the name and number of a series, so books from
+  Chaptarr only get these: Abridged, Dramatized, Full Cast, Omnibus, Publisher's Pack
+  and Unabridged. Lock the tags in Emby to keep your own.
+- Emby itself only makes a collection for a series if the library's minimum number of
+  items is 1. For a higher one, turn on making collections in the plugin. That also
+  adds a daily task, which you can run at any time from Emby's scheduled tasks. A
+  collection that you delete comes back once its books are refreshed, unless you add
+  its name to the series to skip. Emby also resets the sort titles of those
+  books when you delete it, until they are refreshed.
 - While Chaptarr can't be reached, a refresh keeps the details that Emby has. The
   exception is a refresh that replaces images: Emby deletes those first, so they
   are gone until the next one that works.
